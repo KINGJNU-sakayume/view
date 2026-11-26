@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>집중 뷰어</title>
+<style>
+  :root{
+    --void:#1a1a1a;
+    --ink:#e8e6e1;
+    --dim:#5b5852;
+    --line:#1c1b19;
+    --panel:rgba(14,13,12,0.82);
+    --accent:#c8a368;          /* 어두운 방에서도 안 거슬리는 차분한 앰버 */
+    --mono:"SF Mono",ui-monospace,"Cascadia Code","Roboto Mono",Menlo,monospace;
+    --ui:system-ui,-apple-system,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--void);
+    color:var(--ink);
+    font-family:var(--ui);
+    overflow:hidden;
+    cursor:default;
+  }
+  body.immersed{cursor:none}
+  body.immersed.show-ui{cursor:default}
+
+  /* ---- 무대: 검정 공백 위 영상 한 점 ---- */
+  #stage{
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+  }
+  #frame{
+    aspect-ratio:16/9;
+    width:65vw;
+    max-width:96vw;
+    max-height:90vh;
+    background:#1a1a1a;
+    box-shadow:0 0 0 1px rgba(255,255,255,0.05), 0 40px 120px -40px rgba(0,0,0,0.9);
+    transition:width .12s ease;
+  }
+  #frame iframe{width:100%;height:100%;border:0;display:block}
+
+  /* ---- 빈 상태 안내 ---- */
+  #empty{
+    position:absolute; inset:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:1.1rem; text-align:center; padding:2rem;
+    pointer-events:none;
+  }
+  #empty .mark{
+    font-family:var(--mono); font-size:.72rem; letter-spacing:.42em;
+    color:var(--dim); text-transform:uppercase; padding-left:.42em;
+  }
+  #empty h1{font-weight:500; font-size:1.35rem; letter-spacing:-.01em}
+  #empty p{color:var(--dim); font-size:.92rem; line-height:1.7; max-width:30ch}
+  #empty kbd{
+    font-family:var(--mono); font-size:.78rem; color:var(--ink);
+    border:1px solid var(--line); border-radius:5px; padding:.12em .5em;
+    background:rgba(255,255,255,0.03);
+  }
+  .hidden{display:none !important}
+
+  /* ---- 상단 조작 바: 평소엔 숨고, 마우스 움직이면 내려옴 ---- */
+  #bar{
+    position:fixed; top:0; left:0; right:0; z-index:10;
+    display:flex; align-items:center; gap:.85rem;
+    padding:.7rem .9rem;
+    background:var(--panel);
+    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    border-bottom:1px solid var(--line);
+    transform:translateY(-105%);
+    transition:transform .26s cubic-bezier(.2,.7,.2,1), opacity .26s ease;
+    opacity:0;
+  }
+  body.show-ui #bar, body:not(.has-video) #bar{transform:translateY(0); opacity:1}
+
+  #url{
+    flex:1 1 auto; min-width:0;
+    background:rgba(255,255,255,0.03);
+    border:1px solid var(--line); border-radius:8px;
+    color:var(--ink); font-family:var(--mono); font-size:.82rem;
+    padding:.6rem .8rem; outline:none;
+    transition:border-color .15s ease;
+  }
+  #url::placeholder{color:var(--dim)}
+  #url:focus{border-color:rgba(200,163,104,.5)}
+
+  #load{
+    flex:0 0 auto;
+    background:var(--accent); color:#171206;
+    border:0; border-radius:8px; cursor:pointer;
+    font-weight:600; font-size:.82rem; padding:.6rem 1rem;
+    transition:filter .15s ease;
+  }
+  #load:hover{filter:brightness(1.08)}
+
+  .sizer{
+    flex:0 0 auto; display:flex; align-items:center; gap:.6rem;
+    padding-left:.85rem; border-left:1px solid var(--line);
+  }
+  .sizer label{
+    font-family:var(--mono); font-size:.62rem; letter-spacing:.18em;
+    color:var(--dim); text-transform:uppercase;
+  }
+  #size{
+    -webkit-appearance:none; appearance:none;
+    width:150px; height:3px; border-radius:3px;
+    background:var(--line); outline:none; cursor:ew-resize;
+  }
+  #size::-webkit-slider-thumb{
+    -webkit-appearance:none; appearance:none;
+    width:14px; height:14px; border-radius:50%;
+    background:var(--accent); border:2px solid var(--void);
+    box-shadow:0 0 0 1px var(--accent);
+  }
+  #size::-moz-range-thumb{
+    width:13px; height:13px; border-radius:50%;
+    background:var(--accent); border:2px solid var(--void); cursor:ew-resize;
+  }
+  #pct{
+    font-family:var(--mono); font-size:.78rem; color:var(--ink);
+    min-width:3ch; text-align:right;
+  }
+
+  /* 우하단 미니 힌트 (영상 로드 후, UI 숨겨졌을 때만 안 보임) */
+  #fshint{
+    position:fixed; bottom:.8rem; right:1rem; z-index:9;
+    font-family:var(--mono); font-size:.62rem; letter-spacing:.06em;
+    color:var(--dim); opacity:0; transition:opacity .26s ease; pointer-events:none;
+  }
+  body.show-ui.has-video #fshint{opacity:.8}
+
+  @media (max-width:640px){
+    .sizer{display:none}
+    #frame{width:94vw}
+  }
+  @media (prefers-reduced-motion:reduce){
+    #bar,#frame,#fshint{transition:none}
+  }
+</style>
+</head>
+<body class="immersed">
+
+  <div id="stage">
+    <div id="frame">
+      <div id="empty">
+        <div class="mark">FOCUS · VIEWER</div>
+        <h1>강의 하나만 남기고, 나머지는 어둠으로</h1>
+        <p>위에 유튜브 링크를 붙여넣고 <strong>불러오기</strong>를 누르세요.<br>
+        그다음 <kbd>F11</kbd> 을 눌러 전체화면으로 들어가면<br>
+        바탕화면·작업표시줄이 전부 검정으로 가려져요.</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="bar">
+    <input id="url" type="text" placeholder="유튜브 링크 붙여넣기 (youtube.com/watch?v=... 또는 youtu.be/...)" autocomplete="off" spellcheck="false">
+    <button id="load">불러오기</button>
+    <div class="sizer">
+      <label for="size">크기</label>
+      <input id="size" type="range" min="25" max="100" value="65">
+      <span id="pct">65%</span>
+    </div>
+  </div>
+
+  <div id="fshint">F11 전체화면 · +/− 크기 · 마우스 멈추면 UI 사라짐</div>
+
+<script>
+(function(){
+  const body  = document.body;
+  const frame = document.getElementById('frame');
+  const empty = document.getElementById('empty');
+  const urlIn = document.getElementById('url');
+  const loadB = document.getElementById('load');
+  const size  = document.getElementById('size');
+  const pct   = document.getElementById('pct');
+
+  let player = null;          // 현재 iframe
+  let hideTimer = null;
+
+  // ---- 유튜브 링크에서 영상 ID + 시작 시간 뽑기 ----
+  function parseYouTube(raw){
+    if(!raw) return null;
+    raw = raw.trim();
+    let id = null, start = 0;
+
+    // 순수 11자리 ID만 붙여넣은 경우
+    if(/^[A-Za-z0-9_-]{11}$/.test(raw)) id = raw;
+
+    if(!id){
+      const m = raw.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+      if(m) id = m[1];
+    }
+    if(!id) return null;
+
+    // 시작 시간: ?t=90, &t=1m30s, &start=90 등
+    const t = raw.match(/[?&](?:t|start)=([0-9hms]+)/i);
+    if(t){
+      const v = t[1];
+      if(/^\d+$/.test(v)) start = parseInt(v,10);
+      else{
+        const h=(v.match(/(\d+)h/)||[])[1]||0;
+        const mn=(v.match(/(\d+)m/)||[])[1]||0;
+        const s=(v.match(/(\d+)s/)||[])[1]||0;
+        start = (+h)*3600 + (+mn)*60 + (+s);
+      }
+    }
+    return {id, start};
+  }
+
+  function loadVideo(){
+    const info = parseYouTube(urlIn.value);
+    if(!info){
+      urlIn.style.borderColor = '#7a3b3b';
+      urlIn.value = '';
+      urlIn.placeholder = '링크를 못 읽었어요. 유튜브 주소를 다시 붙여넣어 주세요';
+      setTimeout(()=>{ urlIn.style.borderColor=''; }, 1400);
+      return;
+    }
+    let src = 'https://www.youtube-nocookie.com/embed/' + info.id
+            + '?rel=0&modestbranding=1&playsinline=1';
+    if(info.start) src += '&start=' + info.start;
+
+    frame.innerHTML = '';
+    player = document.createElement('iframe');
+    player.src = src;
+    player.referrerPolicy = 'strict-origin-when-cross-origin';
+    player.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    player.setAttribute('allowfullscreen','');
+    frame.appendChild(player);
+
+    body.classList.add('has-video');
+    flashUI();
+  }
+
+  // ---- 크기 조절 ----
+  function applySize(v){
+    v = Math.max(25, Math.min(100, v));
+    size.value = v;
+    pct.textContent = v + '%';
+    frame.style.width = v + 'vw';
+  }
+  size.addEventListener('input', e => applySize(+e.target.value));
+  applySize(+size.value);
+
+  // ---- UI 자동 숨김 ----
+  function flashUI(){
+    body.classList.add('show-ui');
+    clearTimeout(hideTimer);
+    if(body.classList.contains('has-video')){
+      hideTimer = setTimeout(()=>{
+        if(document.activeElement !== urlIn) body.classList.remove('show-ui');
+      }, 2600);
+    }
+  }
+  window.addEventListener('mousemove', flashUI);
+  window.addEventListener('mousedown', flashUI);
+  urlIn.addEventListener('focus', flashUI);
+
+  // ---- 입력 ----
+  loadB.addEventListener('click', loadVideo);
+  urlIn.addEventListener('keydown', e => { if(e.key==='Enter') loadVideo(); });
+
+  // 붙여넣기 즉시 불러오기
+  urlIn.addEventListener('paste', () => setTimeout(loadVideo, 30));
+
+  // 키보드로 크기 조절 (입력창에 포커스 없을 때)
+  window.addEventListener('keydown', e => {
+    if(document.activeElement === urlIn) return;
+    if(e.key === '+' || e.key === '='){ applySize(+size.value + 5); flashUI(); }
+    else if(e.key === '-' || e.key === '_'){ applySize(+size.value - 5); flashUI(); }
+  });
+
+  urlIn.focus();
+})();
+</script>
+</body>
+</html>
